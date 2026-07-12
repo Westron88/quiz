@@ -105,12 +105,20 @@ def _make_all_questions():
     random.shuffle(shuffled)
     return shuffled
 
+
+def _make_hardcore_questions():
+    hardcore_q = QUESTIONS_MATH_HARD + QUESTIONS_PC_HARD
+    shuffled = hardcore_q[:]
+    random.shuffle(shuffled)
+    return shuffled
+
 # ══════════════════════════════════════════════════════════════════════════════
 # CONFIG
 # ══════════════════════════════════════════════════════════════════════════════
 
-PASSING_PERCENT = 50
-TIME_LIMIT      = 10   # seconds per question (used in normal mode only)
+PASSING_PERCENT     = 50
+TIME_LIMIT          = 10   # seconds per question (used in normal mode only)
+TIME_LIMIT_HARDCORE = 5    # seconds per question in hardcore mode
 
 # Subject -> Difficulty -> question list
 SUBJECT_QUESTIONS = {
@@ -130,3 +138,8 @@ SUBJECT_QUESTIONS = {
 def make_all_questions():
     """Return a freshly shuffled list of every question from all subjects/difficulties."""
     return _make_all_questions()
+
+
+def make_hardcore_questions():
+    """Return a freshly shuffled list of every HARD question from both subjects."""
+    return _make_hardcore_questions()

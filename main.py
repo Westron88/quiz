@@ -3,7 +3,10 @@ main.py — Pygame GUI Quiz  (updated)
 New features:
   - MODE_ALL: all questions from both subjects shuffled together
   - MODE_RELAXED: no time limit per question (calm quiz)
-  - Both new modes selectable from the main menu
+  - MODE_HARDCORE: hard questions only, 5s timer, 1 mistake ends the run
+  - All new modes selectable from the main menu
+  - Extra background music: result screen + leaderboard
+  - Extra SFX: correct answer, wrong answer, second click variant
 """
 
 import pygame
@@ -13,7 +16,8 @@ import sys
 import math
 import random
 
-from questions import SUBJECT_QUESTIONS, PASSING_PERCENT, TIME_LIMIT, make_all_questions
+from questions import (SUBJECT_QUESTIONS, PASSING_PERCENT, TIME_LIMIT, TIME_LIMIT_HARDCORE,
+                        make_all_questions, make_hardcore_questions)
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 ASSET_DIR = os.path.join(os.path.dirname(__file__), "assets")
@@ -32,21 +36,24 @@ C_INPUT_BG = (28,  35,  65)
 C_INPUT_BD = (60, 130, 240)
 C_PURPLE   = (160,  80, 240)
 C_TEAL     = (40,  200, 200)
+C_HARDCORE = (150,  10,  35)
 
 # ── Quiz modes ────────────────────────────────────────────────────────────────
-MODE_NORMAL  = "normal"    # subject + difficulty, 10 s timer
-MODE_ALL     = "all"       # all questions shuffled, 10 s timer
-MODE_RELAXED = "relaxed"   # subject + difficulty, NO timer
+MODE_NORMAL   = "normal"
+MODE_ALL      = "all"
+MODE_RELAXED  = "relaxed"
+MODE_HARDCORE = "hardcore"
 
 # ── States ────────────────────────────────────────────────────────────────────
-STATE_NAME        = "name"
-STATE_MENU        = "menu"
-STATE_SUBJECT     = "subject"
-STATE_DIFFICULTY  = "difficulty"
-STATE_QUIZ        = "quiz"
-STATE_RESULT      = "result"
-STATE_LEADERBOARD = "leaderboard"
-STATE_SETTINGS    = "settings"
+STATE_NAME             = "name"
+STATE_MENU             = "menu"
+STATE_SUBJECT          = "subject"
+STATE_DIFFICULTY       = "difficulty"
+STATE_HARDCORE_CONFIRM = "hardcore_confirm"
+STATE_QUIZ             = "quiz"
+STATE_RESULT           = "result"
+STATE_LEADERBOARD      = "leaderboard"
+STATE_SETTINGS         = "settings"
 
 # ── Translations ──────────────────────────────────────────────────────────────
 LANG = {
@@ -105,7 +112,6 @@ LANG = {
         "subj_history":     "🖥️PC Components",
         "subj_math_sub":    "Numbers & logic",
         "subj_history_sub": "Hardware & specs",
-        # ── new mode strings
         "mode_all_title":   "ALL QUESTIONS",
         "mode_all_sub":     "30 questions · Math + PC · shuffled",
         "mode_relaxed_title":"RELAXED MODE",
@@ -113,6 +119,14 @@ LANG = {
         "no_timer":         "∞  No time limit",
         "mode_badge_all":   "All Topics",
         "mode_badge_relaxed":"Relaxed",
+        "mode_hardcore":      "Hardcore Mode",
+        "mode_hardcore_title":"HARDCORE MODE",
+        "mode_hardcore_sub":  "Hard questions only · 1 mistake ends it · 5s timer",
+        "mode_badge_hardcore":"Hardcore",
+        "game_over":          "GAME OVER",
+        "hardcore_confirm_title": "ARE YOU SURE?",
+        "yes":                "Yes",
+        "no":                 "No",
     },
     "ua": {
         "title":            "ВІКТОРИНА",
@@ -176,6 +190,14 @@ LANG = {
         "no_timer":         "∞  Без ліміту часу",
         "mode_badge_all":   "Всі теми",
         "mode_badge_relaxed":"Спокійний",
+        "mode_hardcore":      "Хардкор режим",
+        "mode_hardcore_title":"ХАРДКОР РЕЖИМ",
+        "mode_hardcore_sub":  "Лише важкі питання · 1 помилка — кінець · 5с на питання",
+        "mode_badge_hardcore":"Хардкор",
+        "game_over":          "ГРА ЗАКІНЧЕНА",
+        "hardcore_confirm_title": "ВИ ВПЕВНЕНІ?",
+        "yes":                "Так",
+        "no":                 "Ні",
     },
     "pl": {
         "title":            "QUIZ",
@@ -239,6 +261,14 @@ LANG = {
         "no_timer":         "∞  Bez limitu czasu",
         "mode_badge_all":   "Wszystkie tematy",
         "mode_badge_relaxed":"Spokojny",
+        "mode_hardcore":      "Tryb Hardcore",
+        "mode_hardcore_title":"TRYB HARDCORE",
+        "mode_hardcore_sub":  "Tylko trudne pytania · 1 błąd kończy grę · 5s na pytanie",
+        "mode_badge_hardcore":"Hardcore",
+        "game_over":          "KONIEC GRY",
+        "hardcore_confirm_title": "JESTEŚ PEWNY?",
+        "yes":                "Tak",
+        "no":                 "Nie",
     },
 }
 
@@ -394,7 +424,7 @@ def main():
     lang         = "en"
     subject      = "math"
     difficulty   = "medium"
-    quiz_mode    = MODE_NORMAL   # current quiz mode
+    quiz_mode    = MODE_NORMAL
     fullscreen   = False
     music_vol    = 0.7
     sfx_vol      = 1.0
@@ -459,6 +489,9 @@ def main():
     def render_mixed(text, text_font, emoji_font, color):
         if not text:
             return pygame.Surface((1, text_font.get_height()), pygame.SRCALPHA)
+        text = "".join(ch for ch in text if ord(ch) not in range(0xFE00, 0xFE10) and ord(ch) != 0x200D and ord(ch) != 0xFE0F)
+        if not text:
+            return pygame.Surface((1, text_font.get_height()), pygame.SRCALPHA)
         runs, cur_emoji, cur_str = [], None, ""
         for ch in text:
             e = _is_emoji(ch)
@@ -472,9 +505,11 @@ def main():
         runs.append((cur_emoji, cur_str))
         surfs = [((emoji_font if is_e else text_font).render(s, True, color))
                  for is_e, s in runs]
+        surfs = [s for s in surfs if s.get_height() > 0] or \
+                [text_font.render("", True, color)]
         h       = max(s.get_height() for s in surfs)
         total_w = sum(s.get_width() for s in surfs)
-        out = pygame.Surface((max(total_w, 1), h), pygame.SRCALPHA)
+        out = pygame.Surface((max(total_w, 1), max(h, 1)), pygame.SRCALPHA)
         x = 0
         for s in surfs:
             out.blit(s, (x, (h - s.get_height()) // 2))
@@ -490,17 +525,52 @@ def main():
     except Exception:
         btn_img = None
 
+    # ── Sound Effects ─────────────────────────────────────────────────────────
+    # Menu click sound — used on every screen up until the quiz itself starts
     try:
-        click_sfx = pygame.mixer.Sound(os.path.join(ASSET_DIR, "explotiopn_2.mp3"))
-        click_sfx.set_volume(sfx_vol)
+        click_menu_sfx = pygame.mixer.Sound(os.path.join(ASSET_DIR, "explotiopn_2.mp3"))
+        click_menu_sfx.set_volume(sfx_vol)
     except Exception:
-        click_sfx = None
+        click_menu_sfx = None
 
-    menu_music_path = os.path.join(ASSET_DIR, "bbad_cartel.mp3")
-    quiz_music_path = os.path.join(ASSET_DIR, "quiz_music.mp3")
-    has_menu_music  = os.path.exists(menu_music_path)
-    has_quiz_music  = os.path.exists(quiz_music_path)
-    _current_track  = [None]
+    # Quiz click sound — used when submitting an answer during the quiz
+    try:
+        click_quiz_sfx = pygame.mixer.Sound(os.path.join(ASSET_DIR, "click2.mp3"))
+        click_quiz_sfx.set_volume(sfx_vol)
+    except Exception:
+        click_quiz_sfx = None
+
+    # Kept as a list so the settings volume slider can update both at once
+    click_sounds = [s for s in (click_menu_sfx, click_quiz_sfx) if s]
+
+    # Correct-answer jingle
+    try:
+        correct_sfx = pygame.mixer.Sound(os.path.join(ASSET_DIR, "correct.mp3"))
+        correct_sfx.set_volume(sfx_vol)
+    except Exception:
+        correct_sfx = None
+
+    # Wrong-answer / timeout buzz
+    try:
+        wrong_sfx = pygame.mixer.Sound(os.path.join(ASSET_DIR, "wrong.mp3"))
+        wrong_sfx.set_volume(sfx_vol)
+    except Exception:
+        wrong_sfx = None
+
+    # ── Music tracks ──────────────────────────────────────────────────────────
+    menu_music_path       = os.path.join(ASSET_DIR, "bbad_cartel.mp3")
+    quiz_music_path       = os.path.join(ASSET_DIR, "quiz_music.mp3")
+    hardcore_music_path   = os.path.join(ASSET_DIR, "hardcore_music.mp3")
+    result_music_path     = os.path.join(ASSET_DIR, "result_music.mp3")      # NEW
+    leaderboard_music_path = os.path.join(ASSET_DIR, "leaderboard_music.mp3") # NEW
+
+    has_menu_music        = os.path.exists(menu_music_path)
+    has_quiz_music        = os.path.exists(quiz_music_path)
+    has_hardcore_music    = os.path.exists(hardcore_music_path)
+    has_result_music      = os.path.exists(result_music_path)
+    has_leaderboard_music = os.path.exists(leaderboard_music_path)
+
+    _current_track = [None]
 
     def _load_and_play(path):
         if _current_track[0] == path:
@@ -518,8 +588,24 @@ def main():
             _load_and_play(menu_music_path)
 
     def start_music():
-        if has_quiz_music and music_vol > 0:
+        if quiz_mode == MODE_HARDCORE and has_hardcore_music and music_vol > 0:
+            _load_and_play(hardcore_music_path)
+        elif has_quiz_music and music_vol > 0:
             _load_and_play(quiz_music_path)
+
+    def start_result_music():
+        """Play result screen music; falls back to menu music if file missing."""
+        if has_result_music and music_vol > 0:
+            _load_and_play(result_music_path)
+        else:
+            start_menu_music()
+
+    def start_leaderboard_music():
+        """Play leaderboard music; falls back to menu music if file missing."""
+        if has_leaderboard_music and music_vol > 0:
+            _load_and_play(leaderboard_music_path)
+        else:
+            start_menu_music()
 
     def stop_music():
         try:
@@ -529,9 +615,26 @@ def main():
             pass
 
     def play_click():
-        if click_sfx:
-            click_sfx.set_volume(sfx_vol)
-            click_sfx.play()
+        """Menu click — explosion sound. Used on every screen before the quiz."""
+        if click_menu_sfx:
+            click_menu_sfx.set_volume(sfx_vol)
+            click_menu_sfx.play()
+
+    def play_click_quiz():
+        """Quiz click — used when submitting an answer during the quiz."""
+        if click_quiz_sfx:
+            click_quiz_sfx.set_volume(sfx_vol)
+            click_quiz_sfx.play()
+
+    def play_correct():
+        if correct_sfx:
+            correct_sfx.set_volume(sfx_vol)
+            correct_sfx.play()
+
+    def play_wrong():
+        if wrong_sfx:
+            wrong_sfx.set_volume(sfx_vol)
+            wrong_sfx.play()
 
     slider_music = Slider(0, 0, 220, 8, music_vol)
     slider_sfx   = Slider(0, 0, 220, 8, sfx_vol)
@@ -548,15 +651,6 @@ def main():
     active_questions = SUBJECT_QUESTIONS[subject][difficulty]
 
     input_box = InputBox(0, 0, 440, 52, placeholder=T("placeholder"))
-
-    DANCE_COLORS = [
-        (255,  50, 100),
-        (255, 200,   0),
-        ( 50, 220, 255),
-        (180,  50, 255),
-        ( 50, 255, 120),
-        (255, 120,  30),
-    ]
 
     running = True
     while running:
@@ -614,68 +708,100 @@ def main():
         # ══ MENU ══════════════════════════════════════════════════════════════
         elif state == STATE_MENU:
             start_menu_music()
-            flash_idx   = int(menu_t * 2) % len(DANCE_COLORS)
-            flash_col   = DANCE_COLORS[flash_idx]
-            flash_alpha = int(40 + 20 * math.sin(menu_t * 6))
-            flash_surf  = pygame.Surface((W, H), pygame.SRCALPHA)
-            flash_surf.fill((*flash_col, flash_alpha))
-            screen.blit(flash_surf, (0, 0))
 
-            bounce = int(10 * math.sin(menu_t * 5))
-            title_col_idx = int(menu_t * 3) % len(DANCE_COLORS)
-            draw_centered(screen, f_title, T("title"),
-                          int(H * 0.10) + bounce, DANCE_COLORS[title_col_idx])
+            glow      = 0.5 + 0.5 * math.sin(menu_t * 1.6)
+            title_col = tuple(int(a + (b - a) * glow) for a, b in zip(C_ACCENT, C_TEAL))
+            bounce    = int(4 * math.sin(menu_t * 2.0))
+            draw_centered(screen, f_title, T("title"), int(H * 0.07) + bounce, title_col)
 
-            hello_str  = T("hello", player_name)
-            char_surfs = []
-            for i, ch in enumerate(hello_str):
-                col_i = DANCE_COLORS[(i + int(menu_t * 4)) % len(DANCE_COLORS)]
-                f_ch  = f_emoji_med if _is_emoji(ch) else f_med
-                char_surfs.append(f_ch.render(ch, True, col_i))
-            total_w = sum(s.get_width() for s in char_surfs)
-            sx      = cx - total_w // 2
-            for i, (ch, s) in enumerate(zip(hello_str, char_surfs)):
-                wy = int(H * 0.22) + int(6 * math.sin(menu_t * 8 + i * 0.5))
-                screen.blit(s, (sx, wy))
-                sx += s.get_width()
+            hello_bob = int(3 * math.sin(menu_t * 2.4))
+            draw_mixed_centered(screen, T("hello", player_name), f_med, f_emoji_med,
+                                 int(H * 0.155) + hello_bob, C_WHITE)
 
-            # ── 6 menu buttons ────────────────────────────────────────────────
-            bw, bh, gap = 260, 50, 10
-            by = int(H * 0.32)
+            hero_w, hero_h = min(560, W - 140), 72
+            hero_x, hero_y = cx - hero_w // 2, int(H * 0.23)
+            pulse    = 0.5 + 0.5 * math.sin(menu_t * 3)
+            hero_col = tuple(int(a + (b - a) * pulse) for a, b in zip(C_ACCENT, (95, 175, 255)))
 
-            pulse = 0.5 + 0.5 * math.sin(menu_t * 4)
-            start_col = tuple(int(a + (b - a) * pulse)
-                              for a, b in zip(C_ACCENT, DANCE_COLORS[int(menu_t*2)%len(DANCE_COLORS)]))
+            b_start = Button(hero_x, hero_y, hero_w, hero_h, "", color=hero_col)
+            b_start.update(mx, my)
+            b_start.draw(screen, f_big, btn_img)
+            lbl_surf = render_mixed(T("start"), f_big, f_emoji_big, C_WHITE)
+            screen.blit(lbl_surf, lbl_surf.get_rect(center=(b_start.rect.centerx, b_start.rect.centery - 11)))
+            sub_surf = f_small.render(T("passing"), True, (215, 226, 255))
+            screen.blit(sub_surf, sub_surf.get_rect(center=(b_start.rect.centerx, b_start.rect.centery + 17)))
 
-            b_start   = Button(cx - bw//2, by,                bw, bh, T("start"),        color=start_col)
-            b_all     = Button(cx - bw//2, by + (bh+gap),     bw, bh, T("mode_all"),     color=C_PURPLE)
-            b_relaxed = Button(cx - bw//2, by + (bh+gap)*2,   bw, bh, T("mode_relaxed"), color=C_TEAL)
-            b_leader  = Button(cx - bw//2, by + (bh+gap)*3,   bw, bh, T("leaderboard"),  color=C_ACCENT)
-            b_sett    = Button(cx - bw//2, by + (bh+gap)*4,   bw, bh, T("settings"),     color=C_ACCENT)
-            b_exit    = Button(cx - bw//2, by + (bh+gap)*5,   bw, bh, T("exit"),         color=(150, 50, 50))
+            card_defs = [
+                ("all",      "🔀", T("mode_all_title"),      T("mode_all_sub"),      C_PURPLE),
+                ("relaxed",  "🧘", T("mode_relaxed_title"),  T("mode_relaxed_sub"),  C_TEAL),
+                ("hardcore", "💀", T("mode_hardcore_title"), T("mode_hardcore_sub"), C_HARDCORE),
+            ]
+            card_gap    = 20
+            card_w      = min(230, (W - 140 - card_gap * 2) // 3)
+            card_h      = 132
+            cards_total = card_w * 3 + card_gap * 2
+            cards_x0    = cx - cards_total // 2
+            cards_y     = hero_y + hero_h + 26
 
-            for b in (b_start, b_all, b_relaxed, b_leader, b_sett, b_exit):
+            card_rects = {}
+            for i, (key, icon, title_txt, sub_txt, col) in enumerate(card_defs):
+                rect  = pygame.Rect(cards_x0 + i * (card_w + card_gap), cards_y, card_w, card_h)
+                hover = rect.collidepoint(mx, my)
+
+                bg_col = tuple(min(255, c + (22 if hover else 0)) for c in C_PANEL)
+                pygame.draw.rect(screen, bg_col, rect, border_radius=16)
+                border_col = col if hover else tuple(c // 2 + 25 for c in col)
+                pygame.draw.rect(screen, border_col, rect, 2, border_radius=16)
+
+                icon_surf = f_emoji_big.render(icon, True, col)
+                screen.blit(icon_surf, icon_surf.get_rect(centerx=rect.centerx, y=rect.y + 14))
+
+                title_surf = f_small.render(title_txt, True, C_WHITE)
+                screen.blit(title_surf, title_surf.get_rect(centerx=rect.centerx, y=rect.y + 58))
+
+                ly = rect.y + 84
+                for line in wrap_text(f_small, sub_txt, card_w - 22)[:3]:
+                    ln_surf = f_small.render(line, True, C_GRAY)
+                    screen.blit(ln_surf, ln_surf.get_rect(centerx=rect.centerx, y=ly))
+                    ly += 18
+
+                card_rects[key] = rect
+
+            util_w, util_h, util_gap = (cards_total - card_gap) // 2, 48, card_gap
+            util_y = cards_y + card_h + 22
+            b_leader = Button(cards_x0,                     util_y, util_w, util_h, T("leaderboard"), color=C_ACCENT)
+            b_sett   = Button(cards_x0 + util_w + util_gap, util_y, util_w, util_h, T("settings"),    color=C_ACCENT)
+            for b in (b_leader, b_sett):
                 b.update(mx, my)
-                b.draw(screen, f_big, btn_img)
+                b.draw(screen, f_med, btn_img)
+
+            exit_w, exit_h = 140, 36
+            b_exit = Button(cx - exit_w // 2, util_y + util_h + 18, exit_w, exit_h, T("exit"), color=(75, 42, 46))
+            b_exit.update(mx, my)
+            b_exit.draw(screen, f_small, btn_img)
 
             for ev in events:
                 if b_start.clicked(ev):
                     play_click()
                     quiz_mode = MODE_NORMAL
                     state     = STATE_SUBJECT
-                if b_all.clicked(ev):
-                    play_click()
-                    quiz_mode        = MODE_ALL
-                    active_questions = make_all_questions()
-                    quiz_index = 0; score = 0; feedback = ""
-                    quiz_start = time.time(); q_start = time.time()
-                    input_box.clear()
-                    start_music()
-                    state = STATE_QUIZ
-                if b_relaxed.clicked(ev):
-                    play_click()
-                    quiz_mode = MODE_RELAXED
-                    state     = STATE_SUBJECT
+                if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+                    if card_rects["all"].collidepoint(ev.pos):
+                        play_click()
+                        quiz_mode        = MODE_ALL
+                        active_questions = make_all_questions()
+                        quiz_index = 0; score = 0; feedback = ""
+                        quiz_start = time.time(); q_start = time.time()
+                        input_box.clear()
+                        start_music()
+                        state = STATE_QUIZ
+                    elif card_rects["relaxed"].collidepoint(ev.pos):
+                        play_click()
+                        quiz_mode = MODE_RELAXED
+                        state     = STATE_SUBJECT
+                    elif card_rects["hardcore"].collidepoint(ev.pos):
+                        play_click()
+                        state = STATE_HARDCORE_CONFIRM
                 if b_leader.clicked(ev):
                     play_click()
                     lb_cache = None
@@ -685,12 +811,48 @@ def main():
                 if b_exit.clicked(ev):
                     running = False
 
+        # ══ HARDCORE CONFIRM ══════════════════════════════════════════════════
+        elif state == STATE_HARDCORE_CONFIRM:
+            start_menu_music()
+
+            try:
+                warn_surf = render_mixed("\u2620", f_emoji_big, f_emoji_big, C_HARDCORE)
+                if warn_surf.get_width() < 4:
+                    raise ValueError("emoji not rendered")
+            except Exception:
+                warn_surf = f_title.render("!", True, C_HARDCORE)
+            screen.blit(warn_surf, (cx - warn_surf.get_width()//2, int(H * 0.16)))
+
+            draw_centered(screen, f_title, T("hardcore_confirm_title"), int(H * 0.26), C_HARDCORE)
+            draw_mixed_centered(screen, T("mode_hardcore_sub"), f_med, f_emoji_med,
+                                 int(H * 0.40), C_GRAY)
+
+            bw, bh, gap = 180, 56, 24
+            by = int(H * 0.56)
+            b_yes = Button(cx - bw - gap // 2, by, bw, bh, T("yes"), color=C_HARDCORE)
+            b_no  = Button(cx + gap // 2,      by, bw, bh, T("no"),  color=C_GRAY)
+            b_yes.update(mx, my); b_yes.draw(screen, f_big, btn_img)
+            b_no.update(mx, my);  b_no.draw(screen, f_big, btn_img)
+
+            for ev in events:
+                if b_yes.clicked(ev):
+                    play_click()
+                    quiz_mode        = MODE_HARDCORE
+                    active_questions = make_hardcore_questions()
+                    quiz_index = 0; score = 0; feedback = ""
+                    quiz_start = time.time(); q_start = time.time()
+                    input_box.clear()
+                    start_music()
+                    state = STATE_QUIZ
+                if b_no.clicked(ev):
+                    play_click()
+                    state = STATE_MENU
+
         # ══ SUBJECT PICKER ════════════════════════════════════════════════════
         elif state == STATE_SUBJECT:
             start_menu_music()
             draw_centered(screen, f_title, T("pick_subject"), int(H * 0.12), C_ACCENT)
 
-            # Show mode badge
             if quiz_mode == MODE_RELAXED:
                 badge_txt = T("mode_badge_relaxed")
                 badge_col = C_TEAL
@@ -758,7 +920,6 @@ def main():
             start_menu_music()
             draw_centered(screen, f_title, T("pick_diff"), int(H * 0.12), C_ACCENT)
 
-            # Show mode badge for relaxed
             if quiz_mode == MODE_RELAXED:
                 b_surf = render_mixed(T("mode_badge_relaxed"), f_small, f_emoji_small, C_TEAL)
                 screen.blit(b_surf, (cx - b_surf.get_width()//2, int(H * 0.22)))
@@ -827,39 +988,44 @@ def main():
             q_data  = active_questions[quiz_index]
             elapsed = time.time() - q_start
 
-            # ── Progress bar ──────────────────────────────────────────────────
             prog_w = W - 140
             pygame.draw.rect(screen, C_PANEL, (70, int(H*0.08), prog_w, 14), border_radius=7)
             fill = int(prog_w * (quiz_index / len(active_questions)))
             if fill > 0:
-                # Use mode colour for the bar
-                bar_col = C_TEAL if quiz_mode == MODE_RELAXED else (C_PURPLE if quiz_mode == MODE_ALL else C_ACCENT)
+                if quiz_mode == MODE_RELAXED:
+                    bar_col = C_TEAL
+                elif quiz_mode == MODE_ALL:
+                    bar_col = C_PURPLE
+                elif quiz_mode == MODE_HARDCORE:
+                    bar_col = C_HARDCORE
+                else:
+                    bar_col = C_ACCENT
                 pygame.draw.rect(screen, bar_col, (70, int(H*0.08), fill, 14), border_radius=7)
 
             draw_centered(screen, f_small,
                           T("question", quiz_index + 1, len(active_questions)),
                           int(H * 0.12), C_GRAY)
 
-            # ── Timer (or infinity badge) ─────────────────────────────────────
+            time_limit = TIME_LIMIT_HARDCORE if quiz_mode == MODE_HARDCORE else TIME_LIMIT
             if quiz_mode == MODE_RELAXED:
-                # No timer — show a calm "∞ No time limit" badge
                 inf_surf = render_mixed(T("no_timer"), f_med, f_emoji_med, C_TEAL)
                 screen.blit(inf_surf, (cx - inf_surf.get_width()//2, int(H * 0.18)))
-                remaining = None   # no timeout
+                remaining = None
             else:
-                remaining = max(0.0, TIME_LIMIT - elapsed)
+                remaining = max(0.0, time_limit - elapsed)
                 t_col = C_GREEN if remaining > 3 else (C_YELLOW if remaining > 1.5 else C_RED)
                 draw_centered(screen, f_big, f"{remaining:.1f}s", int(H * 0.18), t_col)
 
-            # ── Mode badge in corner ──────────────────────────────────────────
             if quiz_mode == MODE_ALL:
                 badge_s = render_mixed(T("mode_badge_all"), f_small, f_emoji_small, C_PURPLE)
                 screen.blit(badge_s, (W - 150, 35))
             elif quiz_mode == MODE_RELAXED:
                 badge_s = render_mixed(T("mode_badge_relaxed"), f_small, f_emoji_small, C_TEAL)
                 screen.blit(badge_s, (W - 170, 35))
+            elif quiz_mode == MODE_HARDCORE:
+                badge_s = render_mixed(T("mode_badge_hardcore"), f_small, f_emoji_small, C_HARDCORE)
+                screen.blit(badge_s, (W - 170, 35))
 
-            # ── Question text ─────────────────────────────────────────────────
             lines = wrap_text(f_med, q_data["q"], W - 160)
             y0 = int(H * 0.30)
             for line in lines:
@@ -884,10 +1050,9 @@ def main():
                 ans    = input_box.value()
                 q_time = time.time() - q_start
                 input_box.clear()
-                play_click()
+                play_click_quiz()
 
-                # In relaxed mode there is no time limit — never "slow"
-                if quiz_mode != MODE_RELAXED and q_time > TIME_LIMIT:
+                if quiz_mode != MODE_RELAXED and q_time > time_limit:
                     feedback = "slow"
                 elif ans == q_data["a"]:
                     feedback = "correct"
@@ -895,16 +1060,25 @@ def main():
                 else:
                     feedback = "wrong"
 
+                # ── Play answer SFX ───────────────────────────────────────────
+                if feedback == "correct":
+                    play_correct()
+                else:
+                    play_wrong()
+
                 feedback_timer = 0.9
                 quiz_index    += 1
 
-                if quiz_index >= len(active_questions):
+                hardcore_fail = (quiz_mode == MODE_HARDCORE and feedback != "correct")
+
+                if quiz_index >= len(active_questions) or hardcore_fail:
                     stop_music()
                     total_time = round(time.time() - quiz_start)
-                    pct        = round(score / len(active_questions) * 100)
+                    total_q    = quiz_index if hardcore_fail else len(active_questions)
+                    pct        = round(score / total_q * 100) if total_q else 0
                     save_record(player_name, score, pct, total_time)
                     result = {"score": score, "percent": pct, "time": total_time,
-                              "total": len(active_questions)}
+                              "total": total_q, "hardcore_fail": hardcore_fail}
                     state  = STATE_RESULT
                 else:
                     q_start = time.time()
@@ -916,7 +1090,6 @@ def main():
                     if input_box.value():
                         submit_answer()
 
-            # Auto-submit on timeout (only for timed modes)
             if remaining is not None and remaining == 0 and state == STATE_QUIZ and not feedback:
                 submit_answer()
 
@@ -927,8 +1100,11 @@ def main():
 
         # ══ RESULT ════════════════════════════════════════════════════════════
         elif state == STATE_RESULT:
+            start_result_music()   # ← result screen music
+
             pct = result["percent"]
-            draw_centered(screen, f_title, T("result"),                                  int(H*0.14), C_ACCENT)
+            title_txt = T("game_over") if result.get("hardcore_fail") else T("result")
+            draw_centered(screen, f_title, title_txt,                                   int(H*0.14), C_ACCENT)
             draw_centered(screen, f_big,   T("score", result['score'], result['total']), int(H*0.29), C_WHITE)
             draw_centered(screen, f_big,   T("success", pct),                           int(H*0.38), C_WHITE)
             draw_centered(screen, f_med,   T("total_time", result['time']),             int(H*0.46), C_GRAY)
@@ -952,6 +1128,8 @@ def main():
 
         # ══ LEADERBOARD ═══════════════════════════════════════════════════════
         elif state == STATE_LEADERBOARD:
+            start_leaderboard_music()   # ← leaderboard music
+
             draw_centered(screen, f_title, T("top5"), int(H*0.12), C_ACCENT)
 
             if lb_cache is None:
@@ -1052,8 +1230,12 @@ def main():
                 slider_sfx.handle(ev)
             slider_sfx.draw(screen)
             sfx_vol = slider_sfx.value
-            if click_sfx:
-                click_sfx.set_volume(sfx_vol)
+            for s in click_sounds:
+                s.set_volume(sfx_vol)
+            if correct_sfx:
+                correct_sfx.set_volume(sfx_vol)
+            if wrong_sfx:
+                wrong_sfx.set_volume(sfx_vol)
             pct_lbl2 = f_small.render(f"{int(sfx_vol * 100)}%", True, C_GRAY)
             screen.blit(pct_lbl2, (btn_x + 234, row_y + 2))
 
